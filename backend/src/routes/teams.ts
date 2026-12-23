@@ -169,8 +169,7 @@ router.post("/join", async (req: AuthRequest, res: Response): Promise<void> => {
       player,
     });
   } catch (err) {
-    if ((err as any)?.code === 11000) {
-      console.error("Join team duplicate key:", (err as Error).message);
+    if ((err as any)?.code === 11000 && (err as any).keyPattern?.userId) {
       res.status(409).json({ error: "You are already a member of this team" });
       return;
     }

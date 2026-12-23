@@ -121,18 +121,23 @@ async function restoreCoachRoles() {
   }
 }
 
-/* ───── Report unique indexes that could block adding players ───── */
-async function checkPlayerIndexes() {
+/* ───── Fix unique indexes that block adding players ───── */
+async function fixPlayerIndexes() {
   try {
     const indexes = await Player.collection.indexes();
-    const unexpected = indexes.filter(
-      (i) => i.unique && i.name !== "_id_" && i.name !== "userId_1_teamId_1"
-    );
-    if (unexpected.length > 0) {
-      console.warn(
-        "Unexpected unique indexes on players, joining a team may fail:",
-        JSON.stringify(unexpected.map((i) => i.key))
-      );
+    for (const index of indexes) {
+      if (!index.unique || !index.name || index.name === "_id_") continue;
+      const key = JSON.stringify(index.key);
+      if (key === '{"userId":1,"teamId":1}') continue;
+
+      // Left over from an older schema. Players have no "number" field now, so
+      // every player counts as number=null and a team could only hold one.
+      if (key === '{"teamId":1,"number":1}') {
+        await Player.collection.dropIndex(index.name);
+        console.log(`Dropped obsolete players index ${index.name}`);
+      } else {
+        console.warn(`Unexpected unique index on players: ${key}`);
+      }
     }
   } catch (err) {
     console.warn("Player index check skipped:", (err as Error).message);
@@ -168,7 +173,7 @@ connectDB()
   .then(async () => {
     await migrateTeamInviteCodes();
     await restoreCoachRoles();
-    await checkPlayerIndexes();
+    await fixPlayerIndexes();
     await seedAdmin();
   })
   .catch((err) => {
