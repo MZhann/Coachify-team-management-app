@@ -1,24 +1,14 @@
 import { Router, Response } from "express";
-import { Team } from "../models/Team";
-import { Player } from "../models/Player";
 import { Event } from "../models/Event";
+import { Attendance } from "../models/Attendance";
+import { MatchStat } from "../models/MatchStat";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { checkTeamAccess, resolveEventSide } from "../lib/access";
+import { fromOurSide } from "../lib/matches";
 
 const router = Router();
 
 router.use(authMiddleware as any);
-
-/* ─── helpers ─── */
-async function checkTeamAccess(
-  teamId: string,
-  userId: string
-): Promise<{ ok: boolean; isCoach: boolean }> {
-  const team = await Team.findById(teamId).lean();
-  if (!team) return { ok: false, isCoach: false };
-  const isCoach = team.coachId.toString() === userId;
-  const isMember = !!(await Player.exists({ userId, teamId: team._id }));
-  return { ok: isCoach || isMember, isCoach };
-}
 
 /* ─── GET /api/events?teamId=...&type=training|match ─── */
 router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
@@ -32,7 +22,7 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
 
     const access = await checkTeamAccess(
       teamId as string,
-      req.user!.userId
+      req.user!
     );
     if (!access.ok) {
       res.status(403).json({ error: "No access to this team" });
@@ -54,7 +44,8 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
       .sort({ date: 1 })
       .lean();
 
-    res.json(events);
+    const ours = new Set([String(teamId)]);
+    res.json(events.map((e) => fromOurSide(e, ours)));
   } catch (err) {
     console.error("Events list error:", err);
     res.status(500).json({ error: "Failed to fetch events" });
@@ -70,32 +61,29 @@ router.get("/:id", async (req: AuthRequest, res: Response): Promise<void> => {
       .populate("awayTeamId", "name sport")
       .lean();
 
-    if (!event) {
+    if (!event?.teamId) {
       res.status(404).json({ error: "Event not found" });
       return;
     }
 
-    // Check access via home team OR away team
-    const homeAccess = await checkTeamAccess(
-      event.teamId.toString(),
-      req.user!.userId
+    // Refs are populated here, so pass their ids to the access check
+    const side = await resolveEventSide(
+      {
+        teamId: (event.teamId as any)._id,
+        awayTeamId: (event.awayTeamId as any)?._id,
+      },
+      req.user!
     );
-    let awayAccess = { ok: false, isCoach: false };
-    if (event.awayTeamId) {
-      awayAccess = await checkTeamAccess(
-        event.awayTeamId.toString(),
-        req.user!.userId
-      );
-    }
-
-    if (!homeAccess.ok && !awayAccess.ok) {
+    if (!side.ok) {
       res.status(403).json({ error: "No access" });
       return;
     }
 
     res.json({
-      ...event,
-      isCoach: homeAccess.isCoach || awayAccess.isCoach,
+      ...fromOurSide(event, new Set([side.teamId])),
+      isCoach: side.isCoach,
+      ourTeamId: side.teamId,
+      canEditScore: side.isCoach && !event.tournamentId,
     });
   } catch (err) {
     console.error("Event detail error:", err);
@@ -131,7 +119,7 @@ router.post("/", async (req: AuthRequest, res: Response): Promise<void> => {
       return;
     }
 
-    const access = await checkTeamAccess(teamId, req.user!.userId);
+    const access = await checkTeamAccess(teamId, req.user!);
     if (!access.ok) {
       res.status(403).json({ error: "No access to this team" });
       return;
@@ -173,7 +161,7 @@ router.put("/:id", async (req: AuthRequest, res: Response): Promise<void> => {
 
     const access = await checkTeamAccess(
       event.teamId.toString(),
-      req.user!.userId
+      req.user!
     );
     if (!access.isCoach) {
       res.status(403).json({ error: "Only the coach can edit events" });
@@ -194,10 +182,25 @@ router.put("/:id", async (req: AuthRequest, res: Response): Promise<void> => {
       scoreAway,
     } = req.body;
 
+    // Tournament results drive standings and the bracket, so they are only
+    // entered on the tournament page.
+    if (
+      event.tournamentId &&
+      ((status !== undefined && status !== event.status) ||
+        (scoreHome !== undefined && scoreHome !== event.scoreHome) ||
+        (scoreAway !== undefined && scoreAway !== event.scoreAway))
+    ) {
+      res.status(400).json({
+        error: "Tournament results are entered on the tournament page by an admin",
+      });
+      return;
+    }
+
     if (title !== undefined) event.title = title;
     if (description !== undefined) event.description = description;
     if (date !== undefined) event.date = new Date(date);
-    if (endDate !== undefined) event.endDate = new Date(endDate);
+    if (endDate !== undefined)
+      event.endDate = endDate ? new Date(endDate) : undefined;
     if (location !== undefined) event.location = location;
     if (opponent !== undefined) event.opponent = opponent;
     if (homeAway !== undefined) event.homeAway = homeAway;
@@ -228,13 +231,24 @@ router.delete(
 
       const access = await checkTeamAccess(
         event.teamId.toString(),
-        req.user!.userId
+        req.user!
       );
       if (!access.isCoach) {
         res.status(403).json({ error: "Only the coach can delete events" });
         return;
       }
 
+      if (event.tournamentId) {
+        res.status(400).json({
+          error: "This match belongs to a tournament and can't be deleted separately",
+        });
+        return;
+      }
+
+      await Promise.all([
+        Attendance.deleteMany({ eventId: event._id }),
+        MatchStat.deleteMany({ eventId: event._id }),
+      ]);
       await event.deleteOne();
       res.json({ ok: true });
     } catch (err) {

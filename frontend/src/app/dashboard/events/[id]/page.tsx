@@ -28,7 +28,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 interface EventData {
   _id: string;
-  teamId: string;
+  teamId: { _id: string; name: string };
+  ourTeamId: string;
+  canEditScore: boolean;
   type: "training" | "match";
   title: string;
   description: string;
@@ -91,6 +93,30 @@ const ATTENDANCE_OPTIONS: {
   { value: "absent", label: "Absent", color: "text-red-700", bg: "bg-red-100" },
 ];
 
+function emptyStatRow(a: AttendanceRow): MatchStatRow {
+  return {
+    playerId: a.playerId,
+    playerName: a.playerName,
+    position: a.position,
+    jerseyNumber: a.jerseyNumber,
+    minutesPlayed: 0,
+    goals: 0,
+    assists: 0,
+    yellowCards: 0,
+    redCard: false,
+    shotsOnTarget: 0,
+    shotsTotal: 0,
+    passesCompleted: 0,
+    passesTotal: 0,
+    tackles: 0,
+    interceptions: 0,
+    fouls: 0,
+    saves: 0,
+    rating: 0,
+    notes: "",
+  };
+}
+
 /* ────────────────── Page ────────────────── */
 
 export default function EventDetailPage() {
@@ -151,6 +177,7 @@ export default function EventDetailPage() {
   }, [id]);
 
   /* ─── Fetch match stats ─── */
+  // Saved rows; players without one are added from the roster below
   const fetchMatchStats = useCallback(async () => {
     try {
       const res = await fetch(`/api/match-stats/${id}`);
@@ -184,40 +211,12 @@ export default function EventDetailPage() {
           }))
         );
       } else {
-        // No stats yet — initialize from attendance / players list
-        initMatchStatsFromAttendance();
+        setMatchStats([]);
       }
     } catch {
       // skip
     }
   }, [id]);
-
-  function initMatchStatsFromAttendance() {
-    // Use attendance rows to build initial stats rows
-    setMatchStats(
-      attendance.map((a) => ({
-        playerId: a.playerId,
-        playerName: a.playerName,
-        position: a.position,
-        jerseyNumber: a.jerseyNumber,
-        minutesPlayed: 0,
-        goals: 0,
-        assists: 0,
-        yellowCards: 0,
-        redCard: false,
-        shotsOnTarget: 0,
-        shotsTotal: 0,
-        passesCompleted: 0,
-        passesTotal: 0,
-        tackles: 0,
-        interceptions: 0,
-        fouls: 0,
-        saves: 0,
-        rating: 0,
-        notes: "",
-      }))
-    );
-  }
 
   const fetchDiscipline = useCallback(async () => {
     try {
@@ -229,7 +228,8 @@ export default function EventDetailPage() {
   useEffect(() => {
     fetchEvent();
     fetchDiscipline();
-    fetch("/api/teams").then((r) => r.json()).then(setTeams).catch(() => {});
+    fetch("/api/teams").then((r) => (r.ok ? r.json() : []))
+      .then((all) => setTeams(all.filter((t: any) => t.isCoach))).catch(() => {});
   }, [fetchEvent, fetchDiscipline]);
 
   useEffect(() => {
@@ -244,17 +244,15 @@ export default function EventDetailPage() {
     }
   }, [event, fetchAttendance, fetchMatchStats]);
 
-  // When attendance loads and we have no match stats yet, initialize
+  // Players without saved stats (nobody saved yet, or they joined later) still
+  // need a row to fill in
   useEffect(() => {
-    if (
-      event?.type === "match" &&
-      matchStats.length === 0 &&
-      attendance.length > 0
-    ) {
-      initMatchStatsFromAttendance();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attendance]);
+    if (event?.type !== "match") return;
+    const known = new Set(matchStats.map((s) => s.playerId));
+    const missing = attendance.filter((a) => !known.has(a.playerId));
+    if (missing.length === 0) return;
+    setMatchStats((prev) => [...prev, ...missing.map(emptyStatRow)]);
+  }, [event, attendance, matchStats]);
 
   /* ─── Save attendance ─── */
   async function saveAttendance() {
@@ -276,7 +274,11 @@ export default function EventDetailPage() {
         setAttendanceDirty(false);
         setAttendanceSaved(true);
         setTimeout(() => setAttendanceSaved(false), 2000);
+      } else {
+        alert((await res.json()).error || "Failed to save attendance");
       }
+    } catch {
+      alert("Failed to save attendance");
     } finally {
       setAttendanceSaving(false);
     }
@@ -315,7 +317,11 @@ export default function EventDetailPage() {
         setStatsDirty(false);
         setStatsSaved(true);
         setTimeout(() => setStatsSaved(false), 2000);
+      } else {
+        alert((await res.json()).error || "Failed to save match stats");
       }
+    } catch {
+      alert("Failed to save match stats");
     } finally {
       setStatsSaving(false);
     }
@@ -339,7 +345,11 @@ export default function EventDetailPage() {
         setScoreSaved(true);
         setTimeout(() => setScoreSaved(false), 2000);
         fetchEvent(); // Refresh event to reflect new score & status
+      } else {
+        alert((await res.json()).error || "Failed to save score");
       }
+    } catch {
+      alert("Failed to save score");
     } finally {
       setScoreSaving(false);
     }
@@ -534,7 +544,7 @@ export default function EventDetailPage() {
       </Card>
 
       {/* ─── Score Input (Match only, Coach only) ─── */}
-      {isMatch && event.isCoach && (
+      {isMatch && event.canEditScore && (
         <Card className="border-t-4 border-red-500">
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-lg">
@@ -616,7 +626,7 @@ export default function EventDetailPage() {
       )}
 
       {/* Score display for players (non-coach) */}
-      {isMatch && !event.isCoach && event.scoreHome != null && event.scoreAway != null && (
+      {isMatch && !event.canEditScore && event.scoreHome != null && event.scoreAway != null && (
         <Card className="border-t-4 border-red-500">
           <CardContent className="py-6">
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
@@ -1178,6 +1188,7 @@ export default function EventDetailPage() {
             onClose={() => setShowDisciplineDialog(false)}
             onCreated={fetchDiscipline}
             teams={teams}
+            preselectedTeamId={event.ourTeamId}
             preselectedEventId={id}
           />
         </div>

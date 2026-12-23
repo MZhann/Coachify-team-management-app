@@ -36,6 +36,8 @@ export default function RegisterPage() {
       }
       router.push("/dashboard");
       router.refresh();
+    } catch {
+      setError("Can't reach the server. Please try again.");
     } finally {
       setLoading(false);
     }

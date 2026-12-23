@@ -277,7 +277,7 @@ export default function PlayerProfilePage() {
     fetchPlayer();
     fetchBadges();
     fetchDiscipline();
-    fetch("/api/teams").then((r) => r.json()).then(setTeams).catch(() => {});
+    fetch("/api/teams").then((r) => (r.ok ? r.json() : [])).then(setTeams).catch(() => {});
   }, [fetchPlayer, fetchBadges, fetchDiscipline]);
 
   function startEditing() {
@@ -314,11 +314,11 @@ export default function PlayerProfilePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           position: editBio.position,
-          jerseyNumber: editBio.jerseyNumber ? parseInt(editBio.jerseyNumber) : undefined,
+          jerseyNumber: editBio.jerseyNumber ? parseInt(editBio.jerseyNumber) : null,
           nationality: editBio.nationality,
-          age: editBio.age ? parseInt(editBio.age) : undefined,
-          height: editBio.height ? parseInt(editBio.height) : undefined,
-          weight: editBio.weight ? parseInt(editBio.weight) : undefined,
+          age: editBio.age ? parseInt(editBio.age) : null,
+          height: editBio.height ? parseInt(editBio.height) : null,
+          weight: editBio.weight ? parseInt(editBio.weight) : null,
           preferredFoot: editBio.preferredFoot,
           stats: editStats,
         }),
@@ -326,6 +326,9 @@ export default function PlayerProfilePage() {
       if (res.ok) {
         setEditing(false);
         fetchPlayer();
+      } else {
+        const d = await res.json();
+        alert(d.error || "Failed to save player");
       }
     } finally {
       setSaving(false);

@@ -24,6 +24,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { AddPlayersForm } from "@/components/dashboard/add-players-form";
 
 interface TeamDetail {
   _id: string;
@@ -156,7 +157,7 @@ export default function TeamDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           position: editPosition,
-          jerseyNumber: editJersey ? parseInt(editJersey) : undefined,
+          jerseyNumber: editJersey ? parseInt(editJersey) : null,
           status: editStatus,
         }),
       });
@@ -164,9 +165,12 @@ export default function TeamDetailPage() {
       if (res.ok) {
         setEditingPlayer(null);
         fetchTeam();
+      } else {
+        const d = await res.json();
+        alert(d.error || "Failed to save player");
       }
     } catch {
-      // Silently fail
+      alert("Failed to save player");
     }
   }
 
@@ -178,9 +182,12 @@ export default function TeamDetailPage() {
       });
       if (res.ok) {
         fetchTeam();
+      } else {
+        const d = await res.json();
+        alert(d.error || "Failed to remove player");
       }
     } catch {
-      // Silently fail
+      alert("Failed to remove player");
     }
   }
 
@@ -239,7 +246,7 @@ export default function TeamDetailPage() {
               Share this code with players so they can join your team
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-6">
             <div className="flex items-center gap-3">
               <div className="flex-1 rounded-lg bg-gray-100 px-4 py-3 font-mono text-2xl font-bold tracking-widest text-center text-gray-800">
                 {team.inviteCode}
@@ -268,6 +275,7 @@ export default function TeamDetailPage() {
                 />
               </Button>
             </div>
+            <AddPlayersForm teamId={teamId} onAdded={fetchTeam} />
           </CardContent>
         </Card>
       )}

@@ -4,6 +4,7 @@ import { Team } from "../models/Team";
 import { Player } from "../models/Player";
 import { User } from "../models/User";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { checkTeamAccess, findUserTeams } from "../lib/access";
 
 const router = Router();
 
@@ -13,42 +14,7 @@ router.use(authMiddleware as any);
 // GET /api/teams — returns teams for the current user (coach or player)
 router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const userId = req.user!.userId;
-    const role = req.user!.role;
-
-    if (role === "coach" || role === "admin") {
-      // Coaches see teams they created
-      const teams = await Team.find({ coachId: userId })
-        .sort({ createdAt: -1 })
-        .lean();
-
-      // Attach player count for each team
-      const teamsWithCount = await Promise.all(
-        teams.map(async (team) => {
-          const playerCount = await Player.countDocuments({ teamId: team._id });
-          return { ...team, playerCount };
-        })
-      );
-
-      res.json(teamsWithCount);
-    } else {
-      // Players see teams they belong to
-      const memberships = await Player.find({ userId }).lean();
-      const teamIds = memberships.map((m) => m.teamId);
-      const teams = await Team.find({ _id: { $in: teamIds } })
-        .populate("coachId", "name email")
-        .sort({ createdAt: -1 })
-        .lean();
-
-      const teamsWithCount = await Promise.all(
-        teams.map(async (team) => {
-          const playerCount = await Player.countDocuments({ teamId: team._id });
-          return { ...team, playerCount };
-        })
-      );
-
-      res.json(teamsWithCount);
-    }
+    res.json(await findUserTeams(req.user!.userId));
   } catch (err) {
     console.error("Teams list error:", err);
     res.status(500).json({ error: "Failed to fetch teams" });
@@ -109,12 +75,9 @@ router.get("/:id", async (req: AuthRequest, res: Response): Promise<void> => {
       return;
     }
 
-    // Check access: coach owns or player is member
-    const userId = req.user!.userId;
-    const isCoach = team.coachId._id?.toString() === userId || (team.coachId as any).toString() === userId;
-    const isMember = await Player.exists({ userId, teamId: team._id });
+    const { ok, isCoach } = await checkTeamAccess(req.params.id, req.user!);
 
-    if (!isCoach && !isMember) {
+    if (!ok) {
       res.status(403).json({ error: "You don't have access to this team" });
       return;
     }
@@ -140,11 +103,9 @@ router.get(
       }
 
       // Check access
-      const userId = req.user!.userId;
-      const isCoach = team.coachId.toString() === userId;
-      const isMember = await Player.exists({ userId, teamId: team._id });
+      const { ok } = await checkTeamAccess(req.params.id, req.user!);
 
-      if (!isCoach && !isMember) {
+      if (!ok) {
         res.status(403).json({ error: "You don't have access to this team" });
         return;
       }
@@ -154,7 +115,8 @@ router.get(
         .sort({ joinedAt: -1 })
         .lean();
 
-      res.json(players);
+      // Skip memberships whose user account no longer exists
+      res.json(players.filter((p) => p.userId));
     } catch (err) {
       console.error("Team players error:", err);
       res.status(500).json({ error: "Failed to fetch players" });
@@ -167,7 +129,7 @@ router.post("/join", async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { inviteCode } = req.body;
 
-    if (!inviteCode) {
+    if (typeof inviteCode !== "string" || !inviteCode.trim()) {
       res.status(400).json({ error: "Invite code is required" });
       return;
     }
@@ -201,15 +163,17 @@ router.post("/join", async (req: AuthRequest, res: Response): Promise<void> => {
       teamId: team._id,
     });
 
-    // Update user role to player if they're still set as coach
-    await User.findByIdAndUpdate(userId, { role: "player" });
-
     res.json({
       message: `Successfully joined team "${team.name}"`,
       team: { _id: team._id, name: team.name, sport: team.sport },
       player,
     });
   } catch (err) {
+    if ((err as any)?.code === 11000) {
+      console.error("Join team duplicate key:", (err as Error).message);
+      res.status(409).json({ error: "You are already a member of this team" });
+      return;
+    }
     console.error("Join team error:", err);
     res.status(500).json({ error: "Failed to join team" });
   }
@@ -246,6 +210,72 @@ router.post(
   }
 );
 
+// POST /api/teams/:id/players — add registered users by email (coach only)
+router.post(
+  "/:id/players",
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const { isCoach } = await checkTeamAccess(req.params.id, req.user!);
+      if (!isCoach) {
+        res.status(403).json({ error: "Only the coach can add players" });
+        return;
+      }
+
+      const raw: unknown = req.body.emails;
+      const emails = Array.isArray(raw)
+        ? [
+            ...new Set(
+              raw
+                .filter((e): e is string => typeof e === "string")
+                .map((e) => e.trim().toLowerCase())
+                .filter(Boolean)
+            ),
+          ]
+        : [];
+      if (emails.length === 0) {
+        res.status(400).json({ error: "Enter at least one email" });
+        return;
+      }
+      if (emails.length > 50) {
+        res.status(400).json({ error: "Add at most 50 players at a time" });
+        return;
+      }
+
+      const users = await User.find({ email: { $in: emails } })
+        .select("email")
+        .lean();
+      const byEmail = new Map(users.map((u) => [u.email, u]));
+
+      const added: string[] = [];
+      const alreadyMembers: string[] = [];
+      const notFound: string[] = [];
+
+      for (const email of emails) {
+        const user = byEmail.get(email);
+        if (!user) {
+          notFound.push(email);
+          continue;
+        }
+        const isSelf = user._id.toString() === req.user!.userId;
+        if (
+          isSelf ||
+          (await Player.exists({ userId: user._id, teamId: req.params.id }))
+        ) {
+          alreadyMembers.push(email);
+          continue;
+        }
+        await Player.create({ userId: user._id, teamId: req.params.id });
+        added.push(email);
+      }
+
+      res.json({ added, alreadyMembers, notFound });
+    } catch (err) {
+      console.error("Add players error:", err);
+      res.status(500).json({ error: "Failed to add players" });
+    }
+  }
+);
+
 // PUT /api/teams/:id/players/:playerId — update player details (coach only)
 router.put(
   "/:id/players/:playerId",
@@ -275,7 +305,12 @@ router.put(
       // Merge individual stat fields
       if (stats && typeof stats === "object") {
         for (const [key, value] of Object.entries(stats)) {
-          if (typeof value === "number" && value >= 0 && value <= 99) {
+          if (
+            Player.schema.path(`stats.${key}`) &&
+            typeof value === "number" &&
+            value >= 0 &&
+            value <= 99
+          ) {
             update[`stats.${key}`] = value;
           }
         }
@@ -284,7 +319,7 @@ router.put(
       const player = await Player.findOneAndUpdate(
         { _id: req.params.playerId, teamId: req.params.id },
         update,
-        { new: true }
+        { new: true, runValidators: true }
       ).populate("userId", "name email avatar");
 
       if (!player) {
@@ -312,11 +347,9 @@ router.get(
       }
 
       // Check access
-      const userId = req.user!.userId;
-      const isCoach = team.coachId.toString() === userId;
-      const isMember = await Player.exists({ userId, teamId: team._id });
+      const { ok, isCoach } = await checkTeamAccess(req.params.id, req.user!);
 
-      if (!isCoach && !isMember) {
+      if (!ok) {
         res.status(403).json({ error: "You don't have access to this team" });
         return;
       }
@@ -328,7 +361,7 @@ router.get(
         .populate("userId", "name email avatar")
         .lean();
 
-      if (!player) {
+      if (!player?.userId) {
         res.status(404).json({ error: "Player not found in this team" });
         return;
       }

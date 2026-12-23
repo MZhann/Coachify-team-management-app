@@ -1,9 +1,9 @@
 "use client";
 
-import { Search, Menu } from "lucide-react";
+import { Menu } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { Input } from "@/components/ui/input";
+import { GlobalSearch } from "@/components/layout/global-search";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useSidebar } from "@/components/layout/dashboard-shell";
 
@@ -47,14 +47,7 @@ export function Header({ user }: HeaderProps) {
       </Link>
 
       <div className="flex-1 flex justify-center">
-        <div className="relative w-full max-w-md">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <Input
-            type="search"
-            placeholder="Search players or teams..."
-            className="pl-9 bg-gray-100 border-0"
-          />
-        </div>
+        <GlobalSearch />
       </div>
 
       <Avatar className="h-9 w-9">

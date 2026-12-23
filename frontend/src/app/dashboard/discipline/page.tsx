@@ -22,7 +22,7 @@ interface DisciplineRecord {
   resolved: boolean;
 }
 
-interface Team { _id: string; name: string; }
+interface Team { _id: string; name: string; isCoach: boolean; }
 
 const VIOLATION_LABELS: Record<string, string> = {
   yellow_card: "Yellow Card", red_card: "Red Card", warning: "Warning",
@@ -45,7 +45,8 @@ export default function DisciplinePage() {
   const [showDialog, setShowDialog] = useState(false);
   const [filterTeam, setFilterTeam] = useState("");
   const [filterResolved, setFilterResolved] = useState("");
-  const [isCoach, setIsCoach] = useState(false);
+  const coachedTeams = teams.filter((t) => t.isCoach);
+  const isCoach = coachedTeams.length > 0;
 
   const fetchRecords = useCallback(async () => {
     try {
@@ -59,10 +60,7 @@ export default function DisciplinePage() {
   }, [filterTeam, filterResolved]);
 
   useEffect(() => {
-    fetch("/api/teams").then((r) => r.json()).then(setTeams).catch(() => {});
-    fetch("/api/auth/me").then((r) => r.json()).then((d) => {
-      setIsCoach(d.user?.role === "coach" || d.user?.role === "admin");
-    }).catch(() => {});
+    fetch("/api/teams").then((r) => (r.ok ? r.json() : [])).then(setTeams).catch(() => {});
   }, []);
 
   useEffect(() => { fetchRecords(); }, [fetchRecords]);
@@ -179,10 +177,10 @@ export default function DisciplinePage() {
                         </td>
                         {isCoach && (
                           <td className="py-3">
-                            <div className="flex gap-1">
+                            {coachedTeams.some((t) => t._id === r.teamId?._id) && <div className="flex gap-1">
                               {!r.resolved && <Button variant="outline" size="sm" onClick={() => handleResolve(r._id)}>Resolve</Button>}
                               <Button variant="destructive" size="sm" onClick={() => handleDelete(r._id)}>Delete</Button>
-                            </div>
+                            </div>}
                           </td>
                         )}
                       </tr>
@@ -195,7 +193,7 @@ export default function DisciplinePage() {
         </CardContent>
       </Card>
 
-      <AddDisciplineDialog open={showDialog} onClose={() => setShowDialog(false)} onCreated={fetchRecords} teams={teams} />
+      <AddDisciplineDialog open={showDialog} onClose={() => setShowDialog(false)} onCreated={fetchRecords} teams={coachedTeams} />
     </div>
   );
 }

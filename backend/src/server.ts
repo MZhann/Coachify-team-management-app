@@ -19,7 +19,9 @@ import disciplineRoutes from "./routes/discipline";
 import badgeRoutes from "./routes/badges";
 import chatRoutes from "./routes/chat";
 import analyticsRoutes from "./routes/analytics";
+import searchRoutes from "./routes/search";
 import { Team } from "./models/Team";
+import { Player } from "./models/Player";
 import { User } from "./models/User";
 
 const app = express();
@@ -28,14 +30,16 @@ const PORT = parseInt(process.env.PORT || "5000", 10);
 /* ───── CORS ───── */
 const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
   .split(",")
-  .map((o) => o.trim());
+  .map((o) => o.trim().replace(/\/$/, ""));
 
 app.use(
   cors({
     origin(origin, callback) {
       if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
-      callback(new Error(`CORS: origin ${origin} not allowed`));
+      // No CORS headers: the browser blocks real cross-origin calls, while calls
+      // proxied by the frontend (also from preview domains) keep working.
+      callback(null, false);
     },
     credentials: true,
   })
@@ -57,6 +61,7 @@ app.use("/api/discipline", disciplineRoutes);
 app.use("/api/badges", badgeRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/analytics", analyticsRoutes);
+app.use("/api/search", searchRoutes);
 
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -98,6 +103,42 @@ async function migrateTeamInviteCodes() {
   }
 }
 
+/* ───── Give coaches back the role they lost by joining another team ───── */
+async function restoreCoachRoles() {
+  try {
+    // Only coaches can create teams, so a "player" who owns one was demoted
+    // by the old join logic.
+    const ownerIds = await Team.distinct("coachId");
+    const result = await User.updateMany(
+      { _id: { $in: ownerIds }, role: "player" },
+      { role: "coach" }
+    );
+    if (result.modifiedCount > 0) {
+      console.log(`Restored coach role for ${result.modifiedCount} user(s).`);
+    }
+  } catch (err) {
+    console.warn("Coach role restore skipped:", (err as Error).message);
+  }
+}
+
+/* ───── Report unique indexes that could block adding players ───── */
+async function checkPlayerIndexes() {
+  try {
+    const indexes = await Player.collection.indexes();
+    const unexpected = indexes.filter(
+      (i) => i.unique && i.name !== "_id_" && i.name !== "userId_1_teamId_1"
+    );
+    if (unexpected.length > 0) {
+      console.warn(
+        "Unexpected unique indexes on players, joining a team may fail:",
+        JSON.stringify(unexpected.map((i) => i.key))
+      );
+    }
+  } catch (err) {
+    console.warn("Player index check skipped:", (err as Error).message);
+  }
+}
+
 /* ───── Seed admin account ───── */
 async function seedAdmin() {
   try {
@@ -126,6 +167,8 @@ app.listen(PORT, "0.0.0.0", () => {
 connectDB()
   .then(async () => {
     await migrateTeamInviteCodes();
+    await restoreCoachRoles();
+    await checkPlayerIndexes();
     await seedAdmin();
   })
   .catch((err) => {

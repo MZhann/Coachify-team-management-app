@@ -1,25 +1,13 @@
 import { Router, Response } from "express";
-import { Team } from "../models/Team";
 import { Player } from "../models/Player";
 import { Event } from "../models/Event";
 import { Attendance } from "../models/Attendance";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { checkTeamAccess, resolveEventSide } from "../lib/access";
 
 const router = Router();
 
 router.use(authMiddleware as any);
-
-/* ─── helpers ─── */
-async function checkTeamAccess(
-  teamId: string,
-  userId: string
-): Promise<{ ok: boolean; isCoach: boolean }> {
-  const team = await Team.findById(teamId).lean();
-  if (!team) return { ok: false, isCoach: false };
-  const isCoach = team.coachId.toString() === userId;
-  const isMember = !!(await Player.exists({ userId, teamId: team._id }));
-  return { ok: isCoach || isMember, isCoach };
-}
 
 /* ─── GET /api/attendance/:eventId ─── */
 /* Get attendance records for an event */
@@ -33,19 +21,15 @@ router.get(
         return;
       }
 
-      const access = await checkTeamAccess(
-        event.teamId.toString(),
-        req.user!.userId
-      );
+      const access = await resolveEventSide(event, req.user!);
       if (!access.ok) {
         res.status(403).json({ error: "No access to this team" });
         return;
       }
 
       // Get all players of the team
-      const players = await Player.find({ teamId: event.teamId })
+      const players = await Player.find({ teamId: access.teamId })
         .populate("userId", "name email avatar")
-        .sort({ "userId.name": 1 })
         .lean();
 
       // Get existing attendance records
@@ -59,7 +43,7 @@ router.get(
       );
 
       // Merge: return every player with their attendance status
-      const attendance = players.map((player) => {
+      const attendance = players.filter((p) => p.userId).map((player) => {
         const record = recordMap.get(player._id.toString());
         return {
           playerId: player._id,
@@ -73,6 +57,8 @@ router.get(
           attendanceId: record?._id || null,
         };
       });
+
+      attendance.sort((a, b) => a.playerName.localeCompare(b.playerName));
 
       res.json({ attendance, isCoach: access.isCoach });
     } catch (err) {
@@ -94,10 +80,7 @@ router.post(
         return;
       }
 
-      const access = await checkTeamAccess(
-        event.teamId.toString(),
-        req.user!.userId
-      );
+      const access = await resolveEventSide(event, req.user!);
       if (!access.isCoach) {
         res
           .status(403)
@@ -122,7 +105,7 @@ router.post(
         // Verify player belongs to this team
         const player = await Player.findOne({
           _id: playerId,
-          teamId: event.teamId,
+          teamId: access.teamId,
         });
         if (!player) continue;
 
@@ -133,9 +116,9 @@ router.post(
               status,
               note: note || "",
             },
-            $setOnInsert: { teamId: event.teamId },
+            $setOnInsert: { teamId: access.teamId },
           },
-          { upsert: true }
+          { upsert: true, runValidators: true }
         );
 
         saved++;
@@ -161,10 +144,7 @@ router.put(
         return;
       }
 
-      const access = await checkTeamAccess(
-        event.teamId.toString(),
-        req.user!.userId
-      );
+      const access = await resolveEventSide(event, req.user!);
       if (!access.isCoach) {
         res
           .status(403)
@@ -182,7 +162,7 @@ router.put(
 
       const player = await Player.findOne({
         _id: req.params.playerId,
-        teamId: event.teamId,
+        teamId: access.teamId,
       });
       if (!player) {
         res.status(404).json({ error: "Player not found in this team" });
@@ -193,9 +173,9 @@ router.put(
         { eventId: event._id, playerId: player._id },
         {
           $set: { status, note: note || "" },
-          $setOnInsert: { teamId: event.teamId },
+          $setOnInsert: { teamId: access.teamId },
         },
-        { upsert: true, new: true }
+        { upsert: true, new: true, runValidators: true }
       );
 
       res.json(attendance);
@@ -220,7 +200,7 @@ router.get(
 
       const access = await checkTeamAccess(
         player.teamId.toString(),
-        req.user!.userId
+        req.user!
       );
       if (!access.ok) {
         res.status(403).json({ error: "No access" });

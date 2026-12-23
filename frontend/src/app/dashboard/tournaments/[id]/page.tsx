@@ -179,9 +179,12 @@ export default function TournamentDetailPage() {
         const updated = await res.json();
         setTournament(updated);
         setEditingMatch(null);
+      } else {
+        alert((await res.json()).error || "Failed to save score");
       }
     } catch (err) {
       console.error("Save score error:", err);
+      alert("Failed to save score");
     } finally {
       setSaving(false);
     }
@@ -677,7 +680,7 @@ function MatchCard({
   onDetails,
 }: MatchCardProps) {
   const homeName = match.homeTeamId?.name || "TBD";
-  const awayName = match.awayTeamId?.name || "TBD";
+  const awayName = match.awayTeamId?.name || (match.played ? "Bye" : "TBD");
   const isPlayable = match.homeTeamId && match.awayTeamId && !match.played;
   const isTBD = !match.homeTeamId || !match.awayTeamId;
 
@@ -950,7 +953,7 @@ function BracketMatchCard({
   onDetails,
 }: BracketMatchCardProps) {
   const homeName = match.homeTeamId?.name || "TBD";
-  const awayName = match.awayTeamId?.name || "TBD";
+  const awayName = match.awayTeamId?.name || (match.played ? "Bye" : "TBD");
   const homeWin =
     match.played && match.homeScore != null && match.awayScore != null
       ? match.homeScore > match.awayScore

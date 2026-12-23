@@ -6,6 +6,8 @@ import { MatchStat } from "../models/MatchStat";
 import { Attendance } from "../models/Attendance";
 import { DisciplinaryRecord } from "../models/DisciplinaryRecord";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { findUserTeams } from "../lib/access";
+import { ourScore } from "../lib/matches";
 
 const router = Router();
 router.use(authMiddleware as any);
@@ -14,19 +16,10 @@ router.use(authMiddleware as any);
 router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user!.userId;
-    const role = req.user!.role;
-    const isCoach = role === "coach" || role === "admin";
-
-    let teams: any[] = [];
-    if (isCoach) {
-      teams = await Team.find(
-        role === "admin" ? {} : { coachId: userId }
-      ).lean();
-    } else {
-      const memberships = await Player.find({ userId }).lean();
-      const teamIds = memberships.map((m) => m.teamId);
-      teams = await Team.find({ _id: { $in: teamIds } }).lean();
-    }
+    const teams: any[] =
+      req.user!.role === "admin"
+        ? await Team.find().lean()
+        : await findUserTeams(userId);
 
     const teamIds = teams.map((t) => t._id);
     const teamFilter = {
@@ -50,10 +43,9 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
           goalsFor = 0,
           goalsAgainst = 0;
         for (const m of matches) {
-          if (m.scoreHome != null && m.scoreAway != null) {
-            const isHome = m.teamId.toString() === team._id.toString();
-            const our = isHome ? m.scoreHome : m.scoreAway;
-            const their = isHome ? m.scoreAway : m.scoreHome;
+          const score = ourScore(m, new Set([team._id.toString()]));
+          if (score) {
+            const { our, their } = score;
             goalsFor += our;
             goalsAgainst += their;
             if (our > their) wins++;
@@ -106,10 +98,9 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
       if (!monthlyData[key]) {
         monthlyData[key] = { month: label, wins: 0, draws: 0, losses: 0 };
       }
-      if (m.scoreHome != null && m.scoreAway != null) {
-        const isHome = teamIdSet.has(m.teamId.toString());
-        const our = isHome ? m.scoreHome : m.scoreAway;
-        const their = isHome ? m.scoreAway : m.scoreHome;
+      const score = ourScore(m, teamIdSet);
+      if (score) {
+        const { our, their } = score;
         if (our > their) monthlyData[key].wins++;
         else if (our === their) monthlyData[key].draws++;
         else monthlyData[key].losses++;

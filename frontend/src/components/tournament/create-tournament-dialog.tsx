@@ -107,7 +107,7 @@ export function CreateTournamentDialog({ open, onOpenChange, onCreated }: Props)
       });
       if (!genRes.ok) {
         const genData = await genRes.json();
-        console.warn("Fixture generation:", genData.error);
+        alert(genData.error || "Tournament created, but fixtures were not generated");
       }
 
       setName("");

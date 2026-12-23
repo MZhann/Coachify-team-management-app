@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { Badge, PlayerBadge, DEFAULT_BADGES } from "../models/Badge";
 import { Player } from "../models/Player";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { checkTeamAccess } from "../lib/access";
 
 const router = Router();
 router.use(authMiddleware as any);
@@ -24,6 +25,17 @@ router.get("/", async (_req: AuthRequest, res: Response): Promise<void> => {
 // GET /api/badges/player/:playerId — get badges for a specific player
 router.get("/player/:playerId", async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const player = await Player.findById(_req.params.playerId).lean();
+    if (!player) {
+      res.status(404).json({ error: "Player not found" });
+      return;
+    }
+    const { ok } = await checkTeamAccess(player.teamId.toString(), _req.user!);
+    if (!ok) {
+      res.status(403).json({ error: "No access to this player" });
+      return;
+    }
+
     const playerBadges = await PlayerBadge.find({ playerId: _req.params.playerId })
       .populate("badgeId")
       .populate("awardedBy", "name")
@@ -54,6 +66,15 @@ router.post("/award", async (req: AuthRequest, res: Response): Promise<void> => 
     const player = await Player.findById(playerId);
     if (!player) {
       res.status(404).json({ error: "Player not found" });
+      return;
+    }
+
+    const { isCoach } = await checkTeamAccess(
+      player.teamId.toString(),
+      req.user!
+    );
+    if (!isCoach && role !== "admin") {
+      res.status(403).json({ error: "You are not the coach of this player" });
       return;
     }
 

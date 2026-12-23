@@ -24,6 +24,12 @@ interface EventFormDialogProps {
   teams: { _id: string; name: string }[];
 }
 
+/** Local calendar date for <input type="date"> (toISOString would give UTC) */
+function toDateInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function EventFormDialog({
   open,
   onClose,
@@ -33,6 +39,7 @@ export function EventFormDialog({
   teams,
 }: EventFormDialogProps) {
   const isEdit = !!editEvent;
+  const isTournament = !!editEvent?.tournamentId;
 
   const [type, setType] = useState<"training" | "match">(defaultType);
   const [teamId, setTeamId] = useState("");
@@ -58,7 +65,7 @@ export function EventFormDialog({
       setTitle(editEvent.title);
       setDescription(editEvent.description || "");
       const d = new Date(editEvent.date);
-      setDate(d.toISOString().split("T")[0]);
+      setDate(toDateInput(d));
       setTime(d.toTimeString().slice(0, 5));
       if (editEvent.endDate) {
         const ed = new Date(editEvent.endDate);
@@ -89,7 +96,9 @@ export function EventFormDialog({
       setScoreAway("");
     }
     setError("");
-  }, [editEvent, open, defaultType, teams]);
+    // Runs when the dialog opens; a refetched team list must not clear the form
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editEvent, open, defaultType]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -114,6 +123,10 @@ export function EventFormDialog({
       const endDateTime = endTime
         ? new Date(`${date}T${endTime}`)
         : undefined;
+      // An end time before the start means the event runs past midnight
+      if (endDateTime && endDateTime <= dateTime) {
+        endDateTime.setDate(endDateTime.getDate() + 1);
+      }
 
       const body: any = {
         teamId,
@@ -121,7 +134,7 @@ export function EventFormDialog({
         title: title.trim(),
         description: description.trim(),
         date: dateTime.toISOString(),
-        endDate: endDateTime?.toISOString(),
+        endDate: endDateTime?.toISOString() ?? null,
         location: location.trim(),
         notes: notes.trim(),
       };
@@ -129,8 +142,8 @@ export function EventFormDialog({
       if (type === "match") {
         body.opponent = opponent.trim();
         body.homeAway = homeAway;
-        if (isEdit && scoreHome !== "") body.scoreHome = Number(scoreHome);
-        if (isEdit && scoreAway !== "") body.scoreAway = Number(scoreAway);
+        if (isEdit && !isTournament && scoreHome !== "") body.scoreHome = Number(scoreHome);
+        if (isEdit && !isTournament && scoreAway !== "") body.scoreAway = Number(scoreAway);
       }
 
       const url = isEdit ? `/api/events/${editEvent!._id}` : "/api/events";
@@ -150,6 +163,8 @@ export function EventFormDialog({
 
       onSaved();
       onClose();
+    } catch {
+      setError("Failed to save event");
     } finally {
       setLoading(false);
     }
@@ -295,7 +310,7 @@ export function EventFormDialog({
               )}
 
               {/* Score (only when editing a match) */}
-              {type === "match" && isEdit && (
+              {type === "match" && isEdit && !isTournament && (
                 <div>
                   <label className="mb-1 block text-sm font-medium text-gray-700">
                     Final Score

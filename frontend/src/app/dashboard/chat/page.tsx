@@ -99,7 +99,8 @@ export default function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const shouldScrollRef = useRef(true);
-  const prevMsgCountRef = useRef(0);
+  const lastMsgIdRef = useRef<string | undefined>();
+  const selectedTeamRef = useRef("");
 
   const scrollToBottom = useCallback((force = false) => {
     if (!force && !shouldScrollRef.current) return;
@@ -140,7 +141,7 @@ export default function ChatPage() {
         const data = await res.json();
         if (Array.isArray(data)) {
           setGlobalMessages((prev) => {
-            if (data.length !== prev.length) {
+            if (data[data.length - 1]?._id !== prev[prev.length - 1]?._id) {
               shouldScrollRef.current = true;
             }
             return data;
@@ -170,9 +171,10 @@ export default function ChatPage() {
         const res = await fetch(`/api/chat/team/${teamId}`);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data)) {
+          // Ignore a late answer for a team that is no longer open
+          if (Array.isArray(data) && selectedTeamRef.current === teamId) {
             setTeamMessages((prev) => {
-              if (data.length !== prev.length) {
+              if (data[data.length - 1]?._id !== prev[prev.length - 1]?._id) {
                 shouldScrollRef.current = true;
               }
               return data;
@@ -188,7 +190,9 @@ export default function ChatPage() {
   );
 
   useEffect(() => {
+    selectedTeamRef.current = selectedTeamId;
     if (!selectedTeamId) return;
+    setTeamMessages([]);
     fetchTeam(selectedTeamId, true);
     const id = setInterval(() => {
       if (document.visibilityState === "visible")
@@ -200,9 +204,11 @@ export default function ChatPage() {
   // Scroll on new messages
   const messages = activeTab === "global" ? globalMessages : teamMessages;
   useEffect(() => {
-    if (messages.length !== prevMsgCountRef.current) {
+    // Compare ids: the list is capped, so its length stops changing
+    const lastId = messages[messages.length - 1]?._id;
+    if (lastId !== lastMsgIdRef.current) {
       scrollToBottom();
-      prevMsgCountRef.current = messages.length;
+      lastMsgIdRef.current = lastId;
     }
   }, [messages, scrollToBottom]);
 
@@ -236,8 +242,11 @@ export default function ChatPage() {
         } else {
           await fetchTeam(selectedTeamId);
         }
+      } else {
+        setInput(text); // keep the text so it can be sent again
       }
     } catch {
+      setInput(text);
     } finally {
       setSending(false);
       inputRef.current?.focus();

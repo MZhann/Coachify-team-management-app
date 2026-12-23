@@ -1,10 +1,11 @@
 import { Router, Response } from "express";
-import { Team } from "../models/Team";
 import { Player } from "../models/Player";
 import { Event } from "../models/Event";
 import { Note } from "../models/Note";
 import { Attendance } from "../models/Attendance";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { findUserTeams } from "../lib/access";
+import { fromOurSide, ourScore } from "../lib/matches";
 
 const router = Router();
 
@@ -18,34 +19,12 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
     const role = req.user!.role;
     const isCoach = role === "coach" || role === "admin";
 
-    // 1. Get user's teams
-    let teams: any[] = [];
-
-    if (isCoach) {
-      teams = await Team.find({ coachId: userId })
-        .sort({ createdAt: -1 })
-        .lean();
-    } else {
-      const memberships = await Player.find({ userId }).lean();
-      const teamIds = memberships.map((m) => m.teamId);
-      teams = await Team.find({ _id: { $in: teamIds } })
-        .populate("coachId", "name email")
-        .sort({ createdAt: -1 })
-        .lean();
-    }
-
+    // 1-2. Teams the user coaches or plays in, with player counts
+    const teams = await findUserTeams(userId);
     const teamIds = teams.map((t) => t._id);
 
-    // 2. Player counts per team
-    const teamsWithCount = await Promise.all(
-      teams.map(async (team) => {
-        const playerCount = await Player.countDocuments({ teamId: team._id });
-        return { ...team, playerCount };
-      })
-    );
-
     // 3. Total players across all teams
-    const totalPlayers = teamsWithCount.reduce(
+    const totalPlayers = teams.reduce(
       (sum, t) => sum + t.playerCount,
       0
     );
@@ -69,6 +48,20 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
       .populate("awayTeamId", "name sport")
       .sort({ date: 1 })
       .limit(15)
+      .lean();
+
+    // Everything around today, for the month calendar
+    const calendarFrom = new Date(now);
+    calendarFrom.setMonth(calendarFrom.getMonth() - 6);
+    const calendarTo = new Date(now);
+    calendarTo.setMonth(calendarTo.getMonth() + 6);
+    const calendarEvents = await Event.find({
+      ...teamFilter,
+      date: { $gte: calendarFrom, $lte: calendarTo },
+      status: { $ne: "cancelled" },
+    })
+      .select("type title date")
+      .sort({ date: 1 })
       .lean();
 
     // 5. Recent completed matches (last 10)
@@ -95,16 +88,11 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
     let losses = 0;
     const teamIdSet = new Set(teamIds.map((id: any) => id.toString()));
     for (const m of allCompletedMatches) {
-      if (m.scoreHome != null && m.scoreAway != null) {
-        // Determine if our team is home or away
-        const ourTeamIsHome = teamIdSet.has(m.teamId.toString());
-        const ourScore = ourTeamIsHome ? m.scoreHome : m.scoreAway;
-        const theirScore = ourTeamIsHome ? m.scoreAway : m.scoreHome;
-
-        if (ourScore > theirScore) wins++;
-        else if (ourScore === theirScore) draws++;
-        else losses++;
-      }
+      const score = ourScore(m, teamIdSet);
+      if (!score) continue;
+      if (score.our > score.their) wins++;
+      else if (score.our === score.their) draws++;
+      else losses++;
     }
 
     // 7. Coach notes (latest across all teams)
@@ -122,13 +110,13 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
     let attendanceRate = 0;
     if (!isCoach) {
       // Player's personal attendance
-      const playerDoc = await Player.findOne({ userId }).lean();
-      if (playerDoc) {
+      const playerIds = await Player.distinct("_id", { userId });
+      if (playerIds.length > 0) {
         const totalRecords = await Attendance.countDocuments({
-          playerId: playerDoc._id,
+          playerId: { $in: playerIds },
         });
         const presentRecords = await Attendance.countDocuments({
-          playerId: playerDoc._id,
+          playerId: { $in: playerIds },
           status: { $in: ["present", "late"] },
         });
         attendanceRate =
@@ -155,7 +143,7 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
         role: req.user!.role,
         isCoach,
       },
-      teams: teamsWithCount,
+      teams,
       stats: {
         totalTeams: teams.length,
         totalPlayers,
@@ -167,9 +155,10 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
         },
         attendanceRate,
       },
-      nextEvent,
-      upcomingEvents,
-      recentMatches,
+      nextEvent: nextEvent && fromOurSide(nextEvent, teamIdSet),
+      upcomingEvents: upcomingEvents.map((e) => fromOurSide(e, teamIdSet)),
+      calendarEvents,
+      recentMatches: recentMatches.map((e) => fromOurSide(e, teamIdSet)),
       notes,
     });
   } catch (err) {

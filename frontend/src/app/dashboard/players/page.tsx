@@ -180,7 +180,10 @@ export default function PlayersPage() {
                           {players.map((player) => (
                             <tr key={player._id} className="hover:bg-gray-50">
                               <td className="py-2.5">
-                                <div className="flex items-center gap-2.5">
+                                <Link
+                                  href={`/dashboard/teams/${team._id}/players/${player._id}`}
+                                  className="flex items-center gap-2.5 hover:underline"
+                                >
                                   <div className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">
                                     {player.userId.name
                                       .split(" ")
@@ -194,7 +197,7 @@ export default function PlayersPage() {
                                       {player.userId.name}
                                     </p>
                                   </div>
-                                </div>
+                                </Link>
                               </td>
                               <td className="py-2.5 text-gray-600">
                                 {player.position}

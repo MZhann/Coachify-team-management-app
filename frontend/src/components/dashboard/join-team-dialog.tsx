@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { UserPlus, CheckCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,8 @@ export function JoinTeamDialog() {
         router.push(`/dashboard/teams/${data.team._id}`);
         router.refresh();
       }, 1500);
+    } catch {
+      setError("Failed to join team");
     } finally {
       setLoading(false);
     }
@@ -63,7 +66,8 @@ export function JoinTeamDialog() {
     );
   }
 
-  return (
+  // The mobile sidebar is CSS-transformed, which would trap a fixed dialog
+  return createPortal(
     <>
       <div
         className="fixed inset-0 z-40 bg-black/50"
@@ -118,11 +122,12 @@ export function JoinTeamDialog() {
                   <Input
                     id="invite-code"
                     value={code}
-                    onChange={(e) => setCode(e.target.value.toUpperCase())}
+                    onChange={(e) => setCode(
+                        e.target.value.replace(/\s/g, "").toUpperCase().slice(0, 7)
+                      )}
                     placeholder="e.g. A3F8B2C"
                     required
                     className="text-center font-mono text-lg tracking-widest uppercase"
-                    maxLength={7}
                   />
                 </div>
                 <Button type="submit" disabled={loading || code.trim().length === 0} className="w-full">
@@ -133,7 +138,8 @@ export function JoinTeamDialog() {
           </CardContent>
         </Card>
       </div>
-    </>
+    </>,
+    document.body
   );
 }
 

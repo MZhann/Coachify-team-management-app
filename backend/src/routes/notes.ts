@@ -1,24 +1,11 @@
 import { Router, Response } from "express";
-import { Team } from "../models/Team";
-import { Player } from "../models/Player";
 import { Note } from "../models/Note";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import { checkTeamAccess } from "../lib/access";
 
 const router = Router();
 
 router.use(authMiddleware as any);
-
-/* ─── helpers ─── */
-async function checkTeamAccess(
-  teamId: string,
-  userId: string
-): Promise<{ ok: boolean; isCoach: boolean }> {
-  const team = await Team.findById(teamId).lean();
-  if (!team) return { ok: false, isCoach: false };
-  const isCoach = team.coachId.toString() === userId;
-  const isMember = !!(await Player.exists({ userId, teamId: team._id }));
-  return { ok: isCoach || isMember, isCoach };
-}
 
 /* ─── GET /api/notes?teamId=... ─── */
 router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
@@ -30,7 +17,7 @@ router.get("/", async (req: AuthRequest, res: Response): Promise<void> => {
       return;
     }
 
-    const access = await checkTeamAccess(teamId as string, req.user!.userId);
+    const access = await checkTeamAccess(teamId as string, req.user!);
     if (!access.ok) {
       res.status(403).json({ error: "No access to this team" });
       return;
@@ -59,7 +46,7 @@ router.post("/", async (req: AuthRequest, res: Response): Promise<void> => {
       return;
     }
 
-    const access = await checkTeamAccess(teamId, req.user!.userId);
+    const access = await checkTeamAccess(teamId, req.user!);
     if (!access.isCoach) {
       res.status(403).json({ error: "Only coaches can post notes" });
       return;
@@ -94,7 +81,7 @@ router.put("/:id", async (req: AuthRequest, res: Response): Promise<void> => {
 
     const access = await checkTeamAccess(
       note.teamId.toString(),
-      req.user!.userId
+      req.user!
     );
     if (!access.isCoach) {
       res.status(403).json({ error: "Only coaches can edit notes" });
@@ -130,7 +117,7 @@ router.delete(
 
       const access = await checkTeamAccess(
         note.teamId.toString(),
-        req.user!.userId
+        req.user!
       );
       if (!access.isCoach) {
         res.status(403).json({ error: "Only coaches can delete notes" });

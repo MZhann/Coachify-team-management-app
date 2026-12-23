@@ -56,8 +56,8 @@ export function AddDisciplineDialog({ open, onClose, onCreated, teams, preselect
 
   useEffect(() => {
     if (teamId) {
-      fetch(`/api/teams/${teamId}/players`).then((r) => r.json()).then(setPlayers).catch(() => {});
-      fetch(`/api/events?teamId=${teamId}&type=match`).then((r) => r.json()).then(setEvents).catch(() => {});
+      fetch(`/api/teams/${teamId}/players`).then((r) => (r.ok ? r.json() : [])).then(setPlayers).catch(() => {});
+      fetch(`/api/events?teamId=${teamId}&type=match`).then((r) => (r.ok ? r.json() : [])).then(setEvents).catch(() => {});
     } else {
       setPlayers([]);
       setEvents([]);
@@ -121,7 +121,7 @@ export function AddDisciplineDialog({ open, onClose, onCreated, teams, preselect
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700">Team *</label>
-              <select value={teamId} onChange={(e) => setTeamId(e.target.value)} required className={selectClass}>
+              <select value={teamId} onChange={(e) => { setTeamId(e.target.value); setPlayerId(""); setEventId(""); }} required className={selectClass}>
                 <option value="">Select team</option>
                 {teams.map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}
               </select>

@@ -1,10 +1,19 @@
 import { Router, Response } from "express";
 import mongoose from "mongoose";
-import { Tournament, ITournamentMatch, IGroup, IGroupTeam } from "../models/Tournament";
+import { Tournament, ITournament, ITournamentMatch, IGroup, IGroupTeam } from "../models/Tournament";
 import { Team } from "../models/Team";
 import { Player } from "../models/Player";
 import { Event } from "../models/Event";
+import { Attendance } from "../models/Attendance";
+import { MatchStat } from "../models/MatchStat";
 import { authMiddleware, AuthRequest } from "../middleware/auth";
+import {
+  bracketSize,
+  groupCount,
+  qualifiersOf,
+  seedBracket,
+  validateFormat,
+} from "../lib/bracket";
 
 const router = Router();
 router.use(authMiddleware as any);
@@ -97,6 +106,47 @@ function generateKnockoutMatches(
   }
 
   return matches;
+}
+
+/** Delete a match event together with its attendance and stats */
+async function deleteMatchEvents(eventIds: mongoose.Types.ObjectId[]) {
+  await Promise.all([
+    Attendance.deleteMany({ eventId: { $in: eventIds } }),
+    MatchStat.deleteMany({ eventId: { $in: eventIds } }),
+    Event.deleteMany({ _id: { $in: eventIds } }),
+  ]);
+}
+
+/** Create the schedule event of a match once both teams are known */
+async function ensureMatchEvent(
+  tournament: ITournament,
+  match: ITournamentMatch,
+  createdBy: string
+) {
+  if (!match.homeTeamId || !match.awayTeamId || match.played || match.eventId) {
+    return;
+  }
+  const [homeTeam, awayTeam] = await Promise.all([
+    Team.findById(match.homeTeamId).select("name").lean(),
+    Team.findById(match.awayTeamId).select("name").lean(),
+  ]);
+
+  const event = await Event.create({
+    teamId: match.homeTeamId,
+    awayTeamId: match.awayTeamId,
+    createdBy,
+    type: "match",
+    title: `${tournament.name}: ${homeTeam?.name || "TBD"} vs ${awayTeam?.name || "TBD"}`,
+    description: `Tournament: ${tournament.name} | Round: ${match.round}${match.group ? ` | Group ${match.group}` : ""}`,
+    date: match.date || tournament.startDate || new Date(),
+    location: match.location || "",
+    opponent: awayTeam?.name || "TBD",
+    homeAway: "home",
+    tournamentId: tournament._id,
+    tournamentMatchNumber: match.matchNumber,
+  });
+
+  match.eventId = event._id as mongoose.Types.ObjectId;
 }
 
 /** Recalculate group standings from match results */
@@ -257,6 +307,22 @@ router.post("/", async (req: AuthRequest, res: Response): Promise<void> => {
       return;
     }
 
+    if (teams.some((t) => t.sport !== sport)) {
+      res.status(400).json({ error: "All teams must play the selected sport" });
+      return;
+    }
+
+    const formatError = validateFormat(
+      format,
+      teamIds.length,
+      teamsPerGroup || 4,
+      advancePerGroup || 2
+    );
+    if (formatError) {
+      res.status(400).json({ error: formatError });
+      return;
+    }
+
     const tournament = await Tournament.create({
       name,
       sport,
@@ -325,7 +391,9 @@ router.delete("/:id", async (req: AuthRequest, res: Response): Promise<void> => 
     }
 
     // Also delete linked events
-    await Event.deleteMany({ tournamentId: tournament._id });
+    await deleteMatchEvents(
+      await Event.distinct("_id", { tournamentId: tournament._id })
+    );
     await tournament.deleteOne();
 
     res.json({ ok: true });
@@ -360,15 +428,26 @@ router.post(
         return;
       }
 
+      const formatError = validateFormat(
+        tournament.format,
+        tournament.teamIds.length,
+        tournament.teamsPerGroup,
+        tournament.advancePerGroup
+      );
+      if (formatError) {
+        res.status(400).json({ error: formatError });
+        return;
+      }
+
       const shuffledTeams = shuffle(
         tournament.teamIds.map((id) => id.toString())
       );
 
       if (tournament.format === "groups_knockout") {
         // ── Group Stage ──
-        const numGroups = Math.max(
-          1,
-          Math.floor(shuffledTeams.length / tournament.teamsPerGroup)
+        const numGroups = groupCount(
+          shuffledTeams.length,
+          tournament.teamsPerGroup
         );
         const groups: IGroup[] = [];
 
@@ -404,7 +483,7 @@ router.post(
         const knockoutTeams = numGroups * tournament.advancePerGroup;
         // Generate knockout brackets
         const knockoutMatches = generateKnockoutMatches(
-          knockoutTeams,
+          bracketSize(knockoutTeams),
           groupMatches.length + 1
         );
 
@@ -447,53 +526,16 @@ router.post(
         tournament.status = "group_stage";
       } else if (tournament.format === "knockout") {
         // ── Pure Knockout ──
-        // Pad to nearest power of 2
-        let n = shuffledTeams.length;
-        let pow = 1;
-        while (pow < n) pow *= 2;
-
-        const knockoutMatches = generateKnockoutMatches(pow, 1);
-
-        // Assign teams to first round
-        const firstRound = knockoutMatches.filter(
-          (m) => m.round === knockoutMatches[0]!.round
+        const knockoutMatches = generateKnockoutMatches(
+          bracketSize(shuffledTeams.length),
+          1
         );
-
-        let teamIdx = 0;
-        for (const match of firstRound) {
-          if (teamIdx < shuffledTeams.length) {
-            match.homeTeamId = new mongoose.Types.ObjectId(
-              shuffledTeams[teamIdx++]
-            );
-          }
-          if (teamIdx < shuffledTeams.length) {
-            match.awayTeamId = new mongoose.Types.ObjectId(
-              shuffledTeams[teamIdx++]
-            );
-          }
-        }
-
-        // Give byes — if only one team in a match, auto-advance
-        for (const match of firstRound) {
-          if (match.homeTeamId && !match.awayTeamId) {
-            match.played = true;
-            match.homeScore = 0;
-            match.awayScore = 0;
-            // Advance home team
-            if (match.nextMatchNumber != null) {
-              const next = knockoutMatches.find(
-                (m) => m.matchNumber === match.nextMatchNumber
-              );
-              if (next) {
-                if (match.nextMatchSlot === "home") {
-                  next.homeTeamId = match.homeTeamId;
-                } else {
-                  next.awayTeamId = match.homeTeamId;
-                }
-              }
-            }
-          }
-        }
+        seedBracket(
+          knockoutMatches,
+          shuffledTeams.map((id) => ({
+            teamId: new mongoose.Types.ObjectId(id),
+          }))
+        );
 
         tournament.matches = knockoutMatches as ITournamentMatch[];
         tournament.status = "knockout";
@@ -501,31 +543,7 @@ router.post(
 
       // Create Event records for matches that have both teams
       for (const match of tournament.matches) {
-        if (match.homeTeamId && match.awayTeamId && !match.played) {
-          const homeTeam = await Team.findById(match.homeTeamId)
-            .select("name")
-            .lean();
-          const awayTeam = await Team.findById(match.awayTeamId)
-            .select("name")
-            .lean();
-
-          const event = await Event.create({
-            teamId: match.homeTeamId,
-            awayTeamId: match.awayTeamId,
-            createdBy: req.user!.userId,
-            type: "match",
-            title: `${tournament.name}: ${homeTeam?.name || "TBD"} vs ${awayTeam?.name || "TBD"}`,
-            description: `Tournament: ${tournament.name} | Round: ${match.round}${match.group ? ` | Group ${match.group}` : ""}`,
-            date: match.date || tournament.startDate || new Date(),
-            location: match.location || "",
-            opponent: awayTeam?.name || "TBD",
-            homeAway: "home",
-            tournamentId: tournament._id,
-            tournamentMatchNumber: match.matchNumber,
-          });
-
-          match.eventId = event._id as mongoose.Types.ObjectId;
-        }
+        await ensureMatchEvent(tournament, match, req.user!.userId);
       }
 
       await tournament.save();
@@ -561,8 +579,9 @@ router.put(
       }
 
       const { homeScore, awayScore } = req.body;
-      if (homeScore == null || awayScore == null) {
-        res.status(400).json({ error: "homeScore and awayScore required" });
+      const isScore = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
+      if (!isScore(homeScore) || !isScore(awayScore)) {
+        res.status(400).json({ error: "Scores must be whole numbers, 0 or more" });
         return;
       }
 
@@ -581,6 +600,36 @@ router.put(
         return;
       }
 
+      if (!match.homeTeamId || !match.awayTeamId) {
+        res.status(400).json({ error: "Both teams must be known first" });
+        return;
+      }
+
+      const isKnockout = match.round !== "group";
+      if (isKnockout && homeScore === awayScore) {
+        res.status(400).json({
+          error: "A knockout match needs a winner. Enter the score after extra time or penalties.",
+        });
+        return;
+      }
+
+      // Later results depend on this one, so it can't change underneath them
+      const knockoutMatches = tournament.matches.filter(
+        (m) => m.round !== "group"
+      );
+      const nextMatch = tournament.matches.find(
+        (m) => m.matchNumber === match.nextMatchNumber
+      );
+      const laterPlayed = isKnockout
+        ? nextMatch?.played
+        : knockoutMatches.some((m) => m.played && m.homeScore != null && m.awayTeamId);
+      if (laterPlayed) {
+        res.status(400).json({
+          error: "The next round has already been played, so this result can't be changed",
+        });
+        return;
+      }
+
       match.homeScore = homeScore;
       match.awayScore = awayScore;
       match.played = true;
@@ -595,53 +644,21 @@ router.put(
       }
 
       // If knockout match, advance winner
-      if (match.round !== "group" && match.nextMatchNumber != null) {
+      if (isKnockout && nextMatch) {
         const winnerId =
           homeScore > awayScore ? match.homeTeamId : match.awayTeamId;
+        const slot =
+          match.nextMatchSlot === "home" ? "homeTeamId" : "awayTeamId";
 
-        if (winnerId) {
-          const nextMatch = tournament.matches.find(
-            (m) => m.matchNumber === match.nextMatchNumber
-          );
-          if (nextMatch) {
-            if (match.nextMatchSlot === "home") {
-              nextMatch.homeTeamId = winnerId;
-            } else {
-              nextMatch.awayTeamId = winnerId;
-            }
-
-            // Create Event for the next match if both teams are now known
-            if (
-              nextMatch.homeTeamId &&
-              nextMatch.awayTeamId &&
-              !nextMatch.eventId
-            ) {
-              const homeTeam = await Team.findById(nextMatch.homeTeamId)
-                .select("name")
-                .lean();
-              const awayTeam = await Team.findById(nextMatch.awayTeamId)
-                .select("name")
-                .lean();
-
-              const event = await Event.create({
-                teamId: nextMatch.homeTeamId,
-                awayTeamId: nextMatch.awayTeamId,
-                createdBy: req.user!.userId,
-                type: "match",
-                title: `${tournament.name}: ${homeTeam?.name || "TBD"} vs ${awayTeam?.name || "TBD"}`,
-                description: `Tournament: ${tournament.name} | Round: ${nextMatch.round}`,
-                date: nextMatch.date || tournament.startDate || new Date(),
-                location: nextMatch.location || "",
-                opponent: awayTeam?.name || "TBD",
-                homeAway: "home",
-                tournamentId: tournament._id,
-                tournamentMatchNumber: nextMatch.matchNumber,
-              });
-
-              nextMatch.eventId = event._id as mongoose.Types.ObjectId;
-            }
+        // A corrected result can change who plays next
+        if (nextMatch[slot]?.toString() !== winnerId.toString()) {
+          if (nextMatch.eventId) {
+            await deleteMatchEvents([nextMatch.eventId]);
+            nextMatch.eventId = undefined;
           }
+          nextMatch[slot] = winnerId;
         }
+        await ensureMatchEvent(tournament, nextMatch, req.user!.userId);
       }
 
       // Recalculate group standings
@@ -660,80 +677,24 @@ router.put(
           allGroupMatchesPlayed &&
           tournament.format === "groups_knockout"
         ) {
-          // Advance top teams from each group to knockout
-          const knockoutMatches = tournament.matches.filter(
-            (m) => m.round !== "group"
-          );
-
           if (knockoutMatches.length > 0) {
-            // Collect qualifying teams from each group
-            const qualifiers: mongoose.Types.ObjectId[] = [];
-            for (const group of tournament.groups) {
-              const advancing = group.teams.slice(
-                0,
-                tournament.advancePerGroup
-              );
-              for (const t of advancing) {
-                qualifiers.push(t.teamId);
-              }
+            // Start from an empty bracket in case a group result was corrected
+            await deleteMatchEvents(
+              knockoutMatches.flatMap((m) => (m.eventId ? [m.eventId] : []))
+            );
+            for (const m of knockoutMatches) {
+              m.homeTeamId = undefined;
+              m.awayTeamId = undefined;
+              m.eventId = undefined;
+              m.played = false;
             }
 
-            // Seed into first knockout round (1st of A vs 2nd of B, etc.)
-            const firstKnockoutRound = knockoutMatches[0]?.round;
-            const firstRoundMatches = knockoutMatches.filter(
-              (m) => m.round === firstKnockoutRound
+            seedBracket(
+              knockoutMatches,
+              qualifiersOf(tournament.groups, tournament.advancePerGroup)
             );
-
-            // Pair: 1st of group A vs 2nd of group B, 1st of B vs 2nd of A, etc.
-            const numGroups = tournament.groups.length;
-            let pairIdx = 0;
-            for (let g = 0; g < numGroups; g++) {
-              const oppositeG = (g + 1) % numGroups;
-              for (let a = 0; a < tournament.advancePerGroup; a++) {
-                if (pairIdx < firstRoundMatches.length) {
-                  const team1 =
-                    tournament.groups[g].teams[a]?.teamId;
-                  // Cross-pair: top of one group vs bottom qualifier of another
-                  const oppositeIdx =
-                    tournament.advancePerGroup - 1 - a;
-                  const team2 =
-                    tournament.groups[oppositeG].teams[oppositeIdx]
-                      ?.teamId;
-
-                  const m = firstRoundMatches[pairIdx];
-                  if (team1) m.homeTeamId = team1;
-                  if (team2) m.awayTeamId = team2;
-
-                  // Create event for this knockout match
-                  if (m.homeTeamId && m.awayTeamId && !m.eventId) {
-                    const homeTeam = await Team.findById(m.homeTeamId)
-                      .select("name")
-                      .lean();
-                    const awayTeam = await Team.findById(m.awayTeamId)
-                      .select("name")
-                      .lean();
-
-                    const event = await Event.create({
-                      teamId: m.homeTeamId,
-                      createdBy: req.user!.userId,
-                      type: "match",
-                      title: `${tournament.name}: ${homeTeam?.name || "TBD"} vs ${awayTeam?.name || "TBD"}`,
-                      description: `Tournament: ${tournament.name} | Round: ${m.round}`,
-                      date:
-                        m.date || tournament.startDate || new Date(),
-                      location: m.location || "",
-                      opponent: awayTeam?.name || "TBD",
-                      homeAway: "home",
-                      tournamentId: tournament._id,
-                      tournamentMatchNumber: m.matchNumber,
-                    });
-
-                    m.eventId = event._id as mongoose.Types.ObjectId;
-                  }
-
-                  pairIdx++;
-                }
-              }
+            for (const m of knockoutMatches) {
+              await ensureMatchEvent(tournament, m, req.user!.userId);
             }
 
             tournament.status = "knockout";

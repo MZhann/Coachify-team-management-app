@@ -38,6 +38,7 @@ interface Team {
   name: string;
   sport: string;
   inviteCode?: string;
+  isCoach: boolean;
   playerCount: number;
 }
 
@@ -78,6 +79,7 @@ interface DashboardData {
   };
   nextEvent: EventItem | null;
   upcomingEvents: EventItem[];
+  calendarEvents: EventItem[];
   recentMatches: EventItem[];
   notes: NoteItem[];
 }
@@ -128,10 +130,12 @@ function timeAgo(iso: string) {
 }
 
 function daysUntil(iso: string) {
-  const diff = Math.ceil(
-    (new Date(iso).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+  // Compare calendar days, not 24-hour periods
+  const startOfDay = (d: Date) => new Date(d).setHours(0, 0, 0, 0);
+  const diff = Math.round(
+    (startOfDay(new Date(iso)) - startOfDay(new Date())) / (1000 * 60 * 60 * 24)
   );
-  if (diff === 0) return "Today";
+  if (diff <= 0) return "Today";
   if (diff === 1) return "Tomorrow";
   return `In ${diff} days`;
 }
@@ -174,9 +178,8 @@ export default function DashboardPage() {
       }
       const d: DashboardData = await res.json();
       setData(d);
-      if (d.teams.length > 0 && !noteTeamId) {
-        setNoteTeamId(d.teams[0]._id);
-      }
+      const firstCoached = d.teams.find((t) => t.isCoach);
+      if (firstCoached) setNoteTeamId((prev) => prev || firstCoached._id);
     } catch {
       setError("Failed to load dashboard");
     } finally {
@@ -237,7 +240,8 @@ export default function DashboardPage() {
     );
   }
 
-  const { user, teams, stats, nextEvent, upcomingEvents, recentMatches, notes } = data;
+  const { user, teams, stats, nextEvent, upcomingEvents, calendarEvents, recentMatches, notes } = data;
+  const coachedTeams = teams.filter((t) => t.isCoach);
   const isCoach = user.isCoach;
 
   /* ─── Calendar helpers ─── */
@@ -248,7 +252,7 @@ export default function DashboardPage() {
 
   // Map events to day numbers for this month
   const eventDayMap = new Map<number, EventItem[]>();
-  upcomingEvents.forEach((ev) => {
+  calendarEvents.forEach((ev) => {
     const d = new Date(ev.date);
     if (d.getFullYear() === calYear && d.getMonth() === calMon) {
       const day = d.getDate();
@@ -293,7 +297,7 @@ export default function DashboardPage() {
                 <p className="text-xs text-white/80">
                   {daysUntil(nextEvent.date)} &middot;{" "}
                   {formatTime(nextEvent.date)}
-                  {nextEvent.location && ` &middot; ${nextEvent.location}`}
+                  {nextEvent.location && ` · ${nextEvent.location}`}
                 </p>
               </div>
               <Link
@@ -447,16 +451,16 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent>
               {/* Compose (coach only) */}
-              {isCoach && teams.length > 0 && (
+              {coachedTeams.length > 0 && (
                 <div className="mb-4 space-y-2">
                   <div className="flex gap-2">
-                    {teams.length > 1 && (
+                    {coachedTeams.length > 1 && (
                       <select
                         value={noteTeamId}
                         onChange={(e) => setNoteTeamId(e.target.value)}
                         className="h-10 rounded-md border border-gray-200 bg-gray-50 px-3 text-sm"
                       >
-                        {teams.map((t) => (
+                        {coachedTeams.map((t) => (
                           <option key={t._id} value={t._id}>
                             {t.name}
                           </option>
@@ -528,7 +532,7 @@ export default function DashboardPage() {
                           </div>
                           <p className="text-sm text-gray-700">{note.content}</p>
                         </div>
-                        {isCoach && (
+                        {coachedTeams.some((t) => t._id === note.teamId?._id) && (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               onClick={() =>

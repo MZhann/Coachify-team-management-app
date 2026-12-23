@@ -15,12 +15,18 @@ router.post("/register", async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Admin and staff accounts must not be self-assignable
+    if (role !== "coach" && role !== "player") {
+      res.status(400).json({ error: "Role must be coach or player" });
+      return;
+    }
+
     if (password.length < 6) {
       res.status(400).json({ error: "Password must be at least 6 characters" });
       return;
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
+    const existing = await User.findOne({ email: email.trim().toLowerCase() });
     if (existing) {
       res.status(409).json({ error: "User with this email already exists" });
       return;
@@ -28,10 +34,10 @@ router.post("/register", async (req: Request, res: Response): Promise<void> => {
 
     const hashedPassword = await bcrypt.hash(password, 12);
     const user = await User.create({
-      email: email.toLowerCase(),
+      email: email.trim().toLowerCase(),
       password: hashedPassword,
       name,
-      role: role as "coach" | "player" | "admin" | "staff",
+      role,
     });
 
     const token = await createToken({
@@ -75,7 +81,7 @@ router.post("/login", async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
     if (!user) {
       res.status(401).json({ error: "Invalid email or password" });
       return;

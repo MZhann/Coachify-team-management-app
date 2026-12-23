@@ -10,13 +10,20 @@ import { EventFormDialog } from "@/components/schedule/event-form-dialog";
 interface Team {
   _id: string;
   name: string;
+  isCoach: boolean;
 }
 
 export default function TrainingsPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [events, setEvents] = useState<EventData[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isCoach, setIsCoach] = useState(false);
+
+  const coachedTeams = teams.filter((t) => t.isCoach);
+  const isCoach = coachedTeams.length > 0;
+  const canManage = (e: EventData) => {
+    const id = typeof e.teamId === "object" ? e.teamId._id : e.teamId;
+    return coachedTeams.some((t) => t._id === id);
+  };
 
   // Dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -33,13 +40,6 @@ export default function TrainingsPage() {
       if (!teamsRes.ok) return;
       const teamsData: Team[] = await teamsRes.json();
       setTeams(teamsData);
-
-      // Check if coach (if user owns teams)
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        setIsCoach(meData.user.role === "coach" || meData.user.role === "admin");
-      }
 
       // Fetch trainings for all teams
       const allEvents: EventData[] = [];
@@ -85,6 +85,7 @@ export default function TrainingsPage() {
     if (!confirm("Delete this training session?")) return;
     const res = await fetch(`/api/events/${eventId}`, { method: "DELETE" });
     if (res.ok) fetchData();
+    else alert((await res.json()).error || "Something went wrong");
   }
 
   async function handleStatusChange(eventId: string, status: string) {
@@ -94,6 +95,7 @@ export default function TrainingsPage() {
       body: JSON.stringify({ status }),
     });
     if (res.ok) fetchData();
+    else alert((await res.json()).error || "Something went wrong");
   }
 
   function handleEdit(event: EventData) {
@@ -210,7 +212,7 @@ export default function TrainingsPage() {
                   <EventCard
                     key={ev._id}
                     event={ev}
-                    isCoach={isCoach}
+                    isCoach={canManage(ev)}
                     onEdit={handleEdit}
                     onDelete={handleDelete}
                     onStatusChange={handleStatusChange}
@@ -231,7 +233,7 @@ export default function TrainingsPage() {
                   <EventCard
                     key={ev._id}
                     event={ev}
-                    isCoach={isCoach}
+                    isCoach={canManage(ev)}
                     onEdit={handleEdit}
                     onDelete={handleDelete}
                     onStatusChange={handleStatusChange}
@@ -253,7 +255,7 @@ export default function TrainingsPage() {
         onSaved={fetchData}
         defaultType="training"
         editEvent={editEvent}
-        teams={teams}
+        teams={coachedTeams}
       />
     </div>
   );

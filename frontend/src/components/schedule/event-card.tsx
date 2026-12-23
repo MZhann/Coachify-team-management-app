@@ -118,12 +118,12 @@ export function EventCard({
 
   return (
     <Card
-      className={`overflow-hidden transition-all hover:shadow-md ${
+      className={`transition-all hover:shadow-md ${
         event.status === "cancelled" ? "opacity-60" : ""
       }`}
     >
       {/* Colored top bar */}
-      <div className={`h-1.5 ${getTopBarColor()}`} />
+      <div className={`h-1.5 rounded-t-lg ${getTopBarColor()}`} />
       <CardContent className="p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex-1 min-w-0 space-y-2">
@@ -263,7 +263,7 @@ export function EventCard({
                     >
                       <Pencil className="h-3.5 w-3.5" /> Edit
                     </button>
-                    {event.status === "scheduled" && (
+                    {event.status === "scheduled" && !isTournament && (
                       <button
                         className="flex w-full items-center gap-2 px-3 py-2 text-sm text-green-600 hover:bg-green-50"
                         onClick={() => {
@@ -275,7 +275,7 @@ export function EventCard({
                         Completed
                       </button>
                     )}
-                    {event.status === "scheduled" && (
+                    {event.status === "scheduled" && !isTournament && (
                       <button
                         className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-500 hover:bg-gray-50"
                         onClick={() => {
@@ -286,15 +286,17 @@ export function EventCard({
                         <XCircle className="h-3.5 w-3.5" /> Cancel Event
                       </button>
                     )}
-                    <button
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onDelete?.(event._id);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Delete
-                    </button>
+                    {!isTournament && (
+                      <button
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onDelete?.(event._id);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </button>
+                    )}
                   </div>
                 </>
               )}

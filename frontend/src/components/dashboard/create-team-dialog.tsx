@@ -52,6 +52,8 @@ export function CreateTeamDialog({ onCreated }: CreateTeamDialogProps) {
       setOpen(false);
       onCreated?.();
       router.refresh();
+    } catch {
+      setError("Failed to create team");
     } finally {
       setLoading(false);
     }
